@@ -1,4 +1,3 @@
-
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { DrivingControls, DrivingInputState } from "./DrivingControls";
@@ -322,20 +321,32 @@ function buildVehicleMesh(spec: VehicleSpec) {
 
   const paintMat = new THREE.MeshStandardMaterial({
     color: spec.colorHex,
-    metalness: 0.6,
-    roughness: 0.28,
+    metalness: 0.72,
+    roughness: 0.22,
+  });
+
+  const trimDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2028,
+    metalness: 0.35,
+    roughness: 0.65,
+  });
+
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    metalness: 0.9,
+    roughness: 0.15,
   });
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x102030,
-    metalness: 0.1,
-    roughness: 0.08,
+    color: 0x0c1926,
+    metalness: 0.15,
+    roughness: 0.06,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.78,
   });
 
   const wheelY = spec.wheelRadius;
-  const bodyCenterY = wheelY + spec.bodyHeight * 0.5 + 0.05;
+  const bodyCenterY = wheelY + spec.bodyHeight * 0.5 + 0.06;
 
   const lowerBody = new THREE.Mesh(
     new THREE.BoxGeometry(spec.width, spec.bodyHeight, spec.length),
@@ -345,6 +356,32 @@ function buildVehicleMesh(spec: VehicleSpec) {
   lowerBody.castShadow = true;
   lowerBody.receiveShadow = true;
   car.add(lowerBody);
+
+  const bumperHeight = Math.min(0.24, spec.bodyHeight * 0.35);
+  const bumperY = wheelY + bumperHeight * 0.5 + 0.02;
+
+  const frontBumper = new THREE.Mesh(
+    new THREE.BoxGeometry(spec.width * 1.02, bumperHeight, 0.24),
+    trimDarkMat
+  );
+  frontBumper.position.set(0, bumperY, spec.length * 0.5 + 0.08);
+  frontBumper.castShadow = true;
+  car.add(frontBumper);
+
+  const rearBumper = new THREE.Mesh(
+    new THREE.BoxGeometry(spec.width * 1.02, bumperHeight, 0.24),
+    trimDarkMat
+  );
+  rearBumper.position.set(0, bumperY, -spec.length * 0.5 - 0.08);
+  rearBumper.castShadow = true;
+  car.add(rearBumper);
+
+  const grille = new THREE.Mesh(
+    new THREE.BoxGeometry(spec.width * 0.54, spec.bodyHeight * 0.42, 0.08),
+    trimDarkMat
+  );
+  grille.position.set(0, bodyCenterY + 0.02, spec.length * 0.5 + 0.03);
+  car.add(grille);
 
   const cabinCenterY =
     bodyCenterY + spec.bodyHeight * 0.5 + spec.cabinHeight * 0.5 - 0.02;
@@ -357,16 +394,30 @@ function buildVehicleMesh(spec: VehicleSpec) {
   car.add(cabin);
 
   const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(spec.width * 0.85, 0.09, spec.cabinLength * 0.9),
+    new THREE.BoxGeometry(spec.width * 0.86, 0.1, spec.cabinLength * 0.92),
     paintMat
   );
   roof.position.set(
     0,
-    cabinCenterY + spec.cabinHeight * 0.5 + 0.04,
+    cabinCenterY + spec.cabinHeight * 0.5 + 0.05,
     spec.cabinOffsetZ
   );
   roof.castShadow = true;
   car.add(roof);
+
+  if (spec.type === "SUV" || spec.type === "BUS") {
+    const railX = spec.width * 0.34;
+    const railY = cabinCenterY + spec.cabinHeight * 0.5 + 0.14;
+    const railLen = spec.cabinLength * 0.72;
+    [-railX, railX].forEach((rx) => {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.08, railLen),
+        chromeMat
+      );
+      rail.position.set(rx, railY, spec.cabinOffsetZ);
+      car.add(rail);
+    });
+  }
 
   const driverGroup = new THREE.Group();
   const seatOffsetX = -spec.width * 0.18;
@@ -376,62 +427,88 @@ function buildVehicleMesh(spec: VehicleSpec) {
       : spec.cabinOffsetZ + spec.cabinLength * 0.12;
 
   const driverBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.18, 0.22, 0.45, 12),
-    new THREE.MeshStandardMaterial({ color: 0x2b3a4a })
+    new THREE.CylinderGeometry(0.18, 0.23, 0.46, 14),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 })
   );
-  driverBody.position.set(seatOffsetX, bodyCenterY + 0.35, seatOffsetZ);
+  driverBody.position.set(seatOffsetX, bodyCenterY + 0.34, seatOffsetZ);
 
   const driverHead = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 16, 16),
-    new THREE.MeshStandardMaterial({ color: 0xd9a077 })
+    new THREE.SphereGeometry(0.145, 16, 16),
+    new THREE.MeshStandardMaterial({ color: 0xd9a077, roughness: 0.6 })
   );
   driverHead.position.set(seatOffsetX, bodyCenterY + 0.66, seatOffsetZ);
-  driverGroup.add(driverBody, driverHead);
+
+  const steeringWheel = new THREE.Mesh(
+    new THREE.TorusGeometry(0.16, 0.025, 10, 20),
+    trimDarkMat
+  );
+  steeringWheel.position.set(
+    seatOffsetX,
+    bodyCenterY + 0.48,
+    seatOffsetZ + 0.32
+  );
+  steeringWheel.rotation.x = Math.PI * 0.35;
+
+  driverGroup.add(driverBody, driverHead, steeringWheel);
   car.add(driverGroup);
 
   const headLightMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xfff3c4,
-    emissiveIntensity: 1.4,
+    emissiveIntensity: 1.8,
   });
   const tailLightMat = new THREE.MeshStandardMaterial({
     color: 0xff1e1e,
-    emissive: 0xb80000,
-    emissiveIntensity: 1.1,
+    emissive: 0xd50000,
+    emissiveIntensity: 1.2,
   });
 
   const lightX = spec.width * 0.34;
-  const frontZ = spec.length * 0.5 + 0.02;
-  const backZ = -spec.length * 0.5 - 0.02;
+  const frontZ = spec.length * 0.5 + 0.03;
+  const backZ = -spec.length * 0.5 - 0.03;
 
   [-lightX, lightX].forEach((x) => {
+    const hlBezel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.22, 0.06),
+      chromeMat
+    );
+    hlBezel.position.set(x, bodyCenterY + 0.05, frontZ);
+    car.add(hlBezel);
+
     const hl = new THREE.Mesh(
-      new THREE.BoxGeometry(0.34, 0.18, 0.08),
+      new THREE.BoxGeometry(0.36, 0.16, 0.08),
       headLightMat
     );
-    hl.position.set(x, bodyCenterY + 0.05, frontZ);
+    hl.position.set(x, bodyCenterY + 0.05, frontZ + 0.01);
     car.add(hl);
 
+    const tlBezel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.22, 0.06),
+      trimDarkMat
+    );
+    tlBezel.position.set(x, bodyCenterY + 0.05, backZ);
+    car.add(tlBezel);
+
     const tl = new THREE.Mesh(
-      new THREE.BoxGeometry(0.36, 0.18, 0.08),
+      new THREE.BoxGeometry(0.36, 0.16, 0.08),
       tailLightMat
     );
-    tl.position.set(x, bodyCenterY + 0.05, backZ);
+    tl.position.set(x, bodyCenterY + 0.05, backZ - 0.01);
     car.add(tl);
   });
 
   const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x141414,
+    color: 0x121212,
     roughness: 0.85,
     metalness: 0.1,
   });
   const rimMat = new THREE.MeshStandardMaterial({
-    color: 0xd0d6dc,
-    metalness: 0.85,
-    roughness: 0.2,
+    color: 0xdbeafe,
+    metalness: 0.88,
+    roughness: 0.18,
   });
 
-  const trackHalfX = spec.width * 0.5 + 0.03;
+  const trackHalfX = spec.width * 0.5 + 0.04;
   const wheelConfigs: { pos: [number, number, number]; front: boolean }[] = [
     { pos: [-trackHalfX, wheelY, spec.frontAxleZ], front: true },
     { pos: [trackHalfX, wheelY, spec.frontAxleZ], front: true },
@@ -452,7 +529,7 @@ function buildVehicleMesh(spec: VehicleSpec) {
         spec.wheelRadius,
         spec.wheelRadius,
         spec.wheelWidth,
-        24
+        28
       ),
       tireMat
     );
@@ -461,16 +538,27 @@ function buildVehicleMesh(spec: VehicleSpec) {
 
     const rim = new THREE.Mesh(
       new THREE.CylinderGeometry(
-        spec.wheelRadius * 0.62,
-        spec.wheelRadius * 0.62,
-        spec.wheelWidth + 0.02,
-        16
+        spec.wheelRadius * 0.6,
+        spec.wheelRadius * 0.6,
+        spec.wheelWidth + 0.03,
+        18
       ),
       rimMat
     );
     rim.rotation.z = Math.PI / 2;
 
-    spinGroup.add(tire, rim);
+    const hubCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        spec.wheelRadius * 0.24,
+        spec.wheelRadius * 0.24,
+        spec.wheelWidth + 0.05,
+        12
+      ),
+      chromeMat
+    );
+    hubCap.rotation.z = Math.PI / 2;
+
+    spinGroup.add(tire, rim, hubCap);
     pivot.add(spinGroup);
     car.add(pivot);
 
@@ -1196,6 +1284,7 @@ export const ParkingGame: React.FC = () => {
     </div>
   );
 };
+
 
     
             
