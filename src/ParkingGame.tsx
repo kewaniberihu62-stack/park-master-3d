@@ -1,4 +1,3 @@
-
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { DrivingControls, DrivingInputState } from "./DrivingControls";
@@ -124,7 +123,7 @@ function getLevelConfig(level: number): LevelConfig {
   const clamped = Math.max(1, Math.min(TOTAL_LEVELS, level));
   const t = (clamped - 1) / (TOTAL_LEVELS - 1);
 
-  const rewardCoins = 50 + (clamped - 1) * 10; // Lvl 1 = 50, up to Lvl 60 = 640
+  const rewardCoins = 50 + (clamped - 1) * 10;
 
   const laneCycle = clamped % 4;
   const spotX =
@@ -187,7 +186,7 @@ function getLevelConfig(level: number): LevelConfig {
 function loadInitialCoins(): number {
   try {
     const raw = window.localStorage.getItem(COINS_STORAGE_KEY);
-    const parsed = raw ? Number(raw) : 150; // Starter 150 coins so SUV can be tested or earned
+    const parsed = raw ? Number(raw) : 150;
     return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 150;
   } catch {
     return 150;
@@ -209,6 +208,82 @@ function loadInitialUnlocked(): Record<VehicleType, boolean> {
     // ignore storage errors
   }
   return { CAR: true, SUV: false, BUS: false };
+}
+
+// Lightweight Web Audio synthesizer for sound effects
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  public muted = false;
+
+  private ensureCtx(): AudioContext | null {
+    if (this.muted) return null;
+    if (!this.ctx && typeof window !== "undefined") {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+      }
+    }
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  playBeep(freq = 880, duration = 0.07, gainPeak = 0.12) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, ctx.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + duration + 0.02);
+  }
+
+  playParked() {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * 0.09;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.24);
+    });
+  }
+
+  playCrash() {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.35);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
 }
 
 function sampleTerrainHeight(z: number, cfg: LevelConfig): number {
@@ -239,6 +314,7 @@ interface Obstacle {
   z: number;
   radius: number;
   mesh: THREE.Object3D;
+  beaconMat: THREE.MeshStandardMaterial;
 }
 
 function buildVehicleMesh(spec: VehicleSpec) {
@@ -431,12 +507,25 @@ function createConeMesh(x: number, y: number, z: number) {
   body.position.y = 0.42;
   body.castShadow = true;
 
-  coneGroup.add(base, body);
-  return coneGroup;
+  // Proximity warning light cap on top of cone
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xffab00,
+    emissive: 0xff3d00,
+    emissiveIntensity: 0.2,
+  });
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 12, 12),
+    beaconMat
+  );
+  beacon.position.y = 0.83;
+
+  coneGroup.add(base, body, beacon);
+  return { coneGroup, beaconMat };
 }
 
 export const ParkingGame: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const soundRef = useRef<SoundEngine>(new SoundEngine());
 
   const [input, setInput] = useState<DrivingInputState>({
     steering: 0,
@@ -454,6 +543,9 @@ export const ParkingGame: React.FC = () => {
   const [rewardMessage, setRewardMessage] = useState<string | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraViewMode>("CHASE");
   const [status, setStatus] = useState<GameStatus>("DRIVING");
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [nearConeWarning, setNearConeWarning] = useState<boolean>(false);
+  const [muted, setMuted] = useState<boolean>(false);
   const [resetTrigger, setResetTrigger] = useState(0);
 
   const claimedLevelsRef = useRef<Set<number>>(new Set());
@@ -486,6 +578,14 @@ export const ParkingGame: React.FC = () => {
     }
   }, [unlockedVehicles]);
 
+  const toggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      soundRef.current.muted = next;
+      return next;
+    });
+  };
+
   const showNotice = (msg: string) => {
     setRewardMessage(msg);
     window.setTimeout(() => {
@@ -501,6 +601,8 @@ export const ParkingGame: React.FC = () => {
     if (unlockedVehicles[nextType]) {
       setVehicleType(nextType);
       setStatus("DRIVING");
+      setElapsedSec(0);
+      setNearConeWarning(false);
       setInput({ steering: 0, gas: false, brake: false, gear: "D" });
       showNotice(`${nextSpec.label} Selected`);
       return;
@@ -511,12 +613,13 @@ export const ParkingGame: React.FC = () => {
       setUnlockedVehicles((prev) => ({ ...prev, [nextType]: true }));
       setVehicleType(nextType);
       setStatus("DRIVING");
+      setElapsedSec(0);
+      setNearConeWarning(false);
       setInput({ steering: 0, gas: false, brake: false, gear: "D" });
+      soundRef.current.playParked();
       showNotice(`${nextSpec.label} Unlocked! (-${nextSpec.unlockCost})`);
     } else {
-      showNotice(
-        `Need ${nextSpec.unlockCost} coins for ${nextSpec.label}`
-      );
+      showNotice(`Need ${nextSpec.unlockCost} coins for ${nextSpec.label}`);
     }
   };
 
@@ -529,7 +632,9 @@ export const ParkingGame: React.FC = () => {
 
   const triggerReset = () => {
     setStatus("DRIVING");
+    setElapsedSec(0);
     setLastEarnedCoins(0);
+    setNearConeWarning(false);
     setInput({ steering: 0, gas: false, brake: false, gear: "D" });
     setResetTrigger((n) => n + 1);
   };
@@ -538,7 +643,9 @@ export const ParkingGame: React.FC = () => {
     const next = Math.max(1, Math.min(TOTAL_LEVELS, targetLevel));
     setLevel(next);
     setStatus("DRIVING");
+    setElapsedSec(0);
     setLastEarnedCoins(0);
+    setNearConeWarning(false);
     setInput({ steering: 0, gas: false, brake: false, gear: "D" });
     setResetTrigger((n) => n + 1);
   };
@@ -611,9 +718,9 @@ export const ParkingGame: React.FC = () => {
 
     const obstacles: Obstacle[] = cfg.cones.map(([x, z]) => {
       const y = sampleTerrainHeight(z, cfg);
-      const mesh = createConeMesh(x, y, z);
-      scene.add(mesh);
-      return { x, z, radius: 0.35, mesh };
+      const { coneGroup, beaconMat } = createConeMesh(x, y, z);
+      scene.add(coneGroup);
+      return { x, z, radius: 0.35, mesh: coneGroup, beaconMat };
     });
 
     const {
@@ -628,6 +735,11 @@ export const ParkingGame: React.FC = () => {
 
     let speed = 0;
     let heading = cfg.startPos.heading;
+    let runSeconds = 0;
+    let lastUiTimerPush = 0;
+    let nextBeepTime = 0;
+    let wasNearCone = false;
+
     car.position.set(
       cfg.startPos.x,
       sampleTerrainHeight(cfg.startPos.z, cfg),
@@ -644,7 +756,9 @@ export const ParkingGame: React.FC = () => {
       if (statusRef.current === "CRASHED") return;
       statusRef.current = "CRASHED";
       speed = 0;
+      setNearConeWarning(false);
       setStatus("CRASHED");
+      soundRef.current.playCrash();
 
       crashTimeoutId = window.setTimeout(() => {
         triggerReset();
@@ -670,13 +784,17 @@ export const ParkingGame: React.FC = () => {
       if (insideSpot && nearlyStopped && aligned && statusRef.current === "DRIVING") {
         statusRef.current = "PARKED";
         spotMat.color.setHex(0x00c853);
+        setNearConeWarning(false);
         setStatus("PARKED");
+        soundRef.current.playParked();
 
         const claimKey = level * 10 + VEHICLE_TYPES.indexOf(vehicleType);
         if (!claimedLevelsRef.current.has(claimKey)) {
           claimedLevelsRef.current.add(claimKey);
-          const bonus = spec.type === "BUS" ? 30 : spec.type === "SUV" ? 15 : 0;
-          const totalReward = cfg.rewardCoins + bonus;
+          const vehicleBonus =
+            spec.type === "BUS" ? 30 : spec.type === "SUV" ? 15 : 0;
+          const speedBonus = Math.max(0, Math.round((30 - runSeconds) * 2));
+          const totalReward = cfg.rewardCoins + vehicleBonus + speedBonus;
           setLastEarnedCoins(totalReward);
           setCoins((c) => c + totalReward);
         } else {
@@ -686,6 +804,53 @@ export const ParkingGame: React.FC = () => {
         statusRef.current = "DRIVING";
         spotMat.color.setHex(0x2e7d32);
         setStatus("DRIVING");
+      }
+    };
+
+    const updateProximityWarnings = (nowMs: number) => {
+      if (statusRef.current !== "DRIVING") {
+        obstacles.forEach((o) => {
+          o.beaconMat.emissiveIntensity = 0.2;
+        });
+        if (wasNearCone) {
+          wasNearCone = false;
+          setNearConeWarning(false);
+        }
+        return;
+      }
+
+      const warnRange = spec.collisionRadius + 1.55;
+      let closestDist = Infinity;
+
+      for (const obs of obstacles) {
+        const dist = Math.hypot(car.position.x - obs.x, car.position.z - obs.z);
+        if (dist < closestDist) closestDist = dist;
+
+        if (dist < warnRange) {
+          const proximity = 1 - Math.max(0, dist - spec.collisionRadius) / 1.55;
+          obs.beaconMat.emissive.setHex(proximity > 0.65 ? 0xff1744 : 0xff9100);
+          obs.beaconMat.emissiveIntensity = 1.2 + proximity * 2.8;
+        } else {
+          obs.beaconMat.emissive.setHex(0xff3d00);
+          obs.beaconMat.emissiveIntensity = 0.2;
+        }
+      }
+
+      const isNear = closestDist < warnRange;
+      if (isNear !== wasNearCone) {
+        wasNearCone = isNear;
+        setNearConeWarning(isNear);
+      }
+
+      if (isNear && nowMs >= nextBeepTime) {
+        const proximity = Math.max(
+          0,
+          Math.min(1, 1 - (closestDist - spec.collisionRadius) / 1.55)
+        );
+        const intervalMs = Math.max(110, 460 - proximity * 350);
+        const pitch = 740 + proximity * 520;
+        soundRef.current.playBeep(pitch, 0.065, 0.11);
+        nextBeepTime = nowMs + intervalMs;
       }
     };
 
@@ -714,6 +879,14 @@ export const ParkingGame: React.FC = () => {
 
       const cur = inputRef.current;
       const mode = cameraModeRef.current;
+
+      if (statusRef.current === "DRIVING") {
+        runSeconds += dt;
+        if (now - lastUiTimerPush > 100) {
+          lastUiTimerPush = now;
+          setElapsedSec(Number(runSeconds.toFixed(1)));
+        }
+      }
 
       if (statusRef.current !== "CRASHED") {
         const maxSpeed =
@@ -766,6 +939,7 @@ export const ParkingGame: React.FC = () => {
         car.rotation.y = heading;
         car.rotation.x = -Math.atan(slopeZ) * Math.cos(heading);
 
+        updateProximityWarnings(now);
         checkCollisions();
         if (statusRef.current !== "CRASHED") {
           checkParkingSuccess();
@@ -864,12 +1038,16 @@ export const ParkingGame: React.FC = () => {
     <div className="relative h-screen w-screen overflow-hidden">
       <div ref={mountRef} className="h-full w-full" />
 
-      {/* Top bar: Coins, Level, Vehicle (Unlock/Switch), Camera */}
+      {/* Top HUD */}
       <div className="pointer-events-none fixed top-3 inset-x-2.5 z-30 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
           <div className="rounded-2xl bg-slate-900/90 px-2.5 py-2 text-[11px] font-extrabold text-amber-300 border border-amber-400/30 shadow-lg backdrop-blur">
             <span>COIN </span>
             <span>{coins}</span>
+          </div>
+
+          <div className="rounded-2xl bg-slate-900/90 px-2.5 py-2 text-[11px] font-extrabold text-cyan-300 border border-cyan-400/30 shadow-lg backdrop-blur">
+            <span>{elapsedSec.toFixed(1)}s</span>
           </div>
 
           <button
@@ -925,23 +1103,42 @@ export const ParkingGame: React.FC = () => {
             <span className="text-sky-400">CAM</span>
             <span>{cameraMode}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="pointer-events-auto rounded-2xl bg-slate-900/85 px-2.5 py-2 text-[11px] font-extrabold text-slate-200 border border-white/15 shadow-lg backdrop-blur active:scale-95"
+          >
+            {muted ? "MUTE" : "SFX"}
+          </button>
         </div>
       </div>
 
-      {/* Reward / Unlock notification toast */}
-      {rewardMessage && (
+      {/* Proximity warning banner near cones */}
+      {nearConeWarning && status === "DRIVING" && (
         <div className="pointer-events-none fixed top-16 inset-x-0 z-30 flex justify-center px-4">
+          <div className="rounded-2xl bg-amber-600/95 px-4 py-1 text-xs font-extrabold text-white shadow-xl border border-amber-200/50 animate-pulse">
+            WARN! Cone Nearby
+          </div>
+        </div>
+      )}
+
+      {/* Reward / Unlock toast */}
+      {rewardMessage && (
+        <div className="pointer-events-none fixed top-24 inset-x-0 z-30 flex justify-center px-4">
           <div className="rounded-2xl bg-slate-900/95 px-4 py-1.5 text-xs font-extrabold text-amber-300 border border-amber-400/30 shadow-xl">
             {rewardMessage}
           </div>
         </div>
       )}
 
-      {/* Parked banner with coin reward + Next Level button */}
+      {/* Parked banner */}
       {status === "PARKED" && (
         <div className="fixed top-24 inset-x-0 z-30 flex flex-col items-center gap-2 px-4">
           <div className="pointer-events-none rounded-2xl bg-emerald-600/95 px-6 py-2.5 text-base font-extrabold text-white shadow-2xl border border-emerald-200/40 text-center">
-            <div>Parked! (Level {level}/{TOTAL_LEVELS})</div>
+            <div>
+              Parked! ({elapsedSec.toFixed(1)}s)
+            </div>
             {lastEarnedCoins > 0 && (
               <div className="text-xs font-bold text-amber-200 mt-0.5">
                 +{lastEarnedCoins} Coins
@@ -972,6 +1169,7 @@ export const ParkingGame: React.FC = () => {
     </div>
   );
 };
+
 
     
             
