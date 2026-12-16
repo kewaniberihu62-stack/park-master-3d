@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { DrivingControls, DrivingInputState } from "./DrivingControls";
@@ -210,7 +211,6 @@ function loadInitialUnlocked(): Record<VehicleType, boolean> {
   return { CAR: true, SUV: false, BUS: false };
 }
 
-// Lightweight Web Audio synthesizer for sound effects
 class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
@@ -507,7 +507,6 @@ function createConeMesh(x: number, y: number, z: number) {
   body.position.y = 0.42;
   body.castShadow = true;
 
-  // Proximity warning light cap on top of cone
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xffab00,
     emissive: 0xff3d00,
@@ -657,20 +656,41 @@ export const ParkingGame: React.FC = () => {
     const spec = VEHICLE_SPECS[vehicleType];
     const cfg = getLevelConfig(level);
 
+    const getSize = () => {
+      const w = container.clientWidth || window.innerWidth || 360;
+      const h = container.clientHeight || window.innerHeight || 640;
+      return { w, h };
+    };
+
+    const initialSize = getSize();
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x87b7e8);
 
     const camera = new THREE.PerspectiveCamera(
       55,
-      container.clientWidth / container.clientHeight,
+      initialSize.w / initialSize.h,
       0.1,
       280
     );
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(initialSize.w, initialSize.h);
     renderer.shadowMap.enabled = true;
+    renderer.domElement.style.display = "block";
+    renderer.domElement.style.width = "100%";
+    renderer.domElement.style.height = "100%";
     container.appendChild(renderer.domElement);
+
+    const handleResize = () => {
+      const nextSize = getSize();
+      camera.aspect = nextSize.w / nextSize.h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(nextSize.w, nextSize.h);
+    };
+
+    window.addEventListener("resize", handleResize);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.72));
     const dirLight = new THREE.DirectionalLight(0xfff8e7, 1.45);
@@ -781,7 +801,12 @@ export const ParkingGame: React.FC = () => {
         Math.abs(normAngle) < 0.3 ||
         Math.abs(Math.abs(normAngle) - Math.PI) < 0.3;
 
-      if (insideSpot && nearlyStopped && aligned && statusRef.current === "DRIVING") {
+      if (
+        insideSpot &&
+        nearlyStopped &&
+        aligned &&
+        statusRef.current === "DRIVING"
+      ) {
         statusRef.current = "PARKED";
         spotMat.color.setHex(0x00c853);
         setNearConeWarning(false);
@@ -827,8 +852,11 @@ export const ParkingGame: React.FC = () => {
         if (dist < closestDist) closestDist = dist;
 
         if (dist < warnRange) {
-          const proximity = 1 - Math.max(0, dist - spec.collisionRadius) / 1.55;
-          obs.beaconMat.emissive.setHex(proximity > 0.65 ? 0xff1744 : 0xff9100);
+          const proximity =
+            1 - Math.max(0, dist - spec.collisionRadius) / 1.55;
+          obs.beaconMat.emissive.setHex(
+            proximity > 0.65 ? 0xff1744 : 0xff9100
+          );
           obs.beaconMat.emissiveIntensity = 1.2 + proximity * 2.8;
         } else {
           obs.beaconMat.emissive.setHex(0xff3d00);
@@ -1020,6 +1048,7 @@ export const ParkingGame: React.FC = () => {
       if (crashTimeoutId !== undefined) {
         window.clearTimeout(crashTimeoutId);
       }
+      window.removeEventListener("resize", handleResize);
       cancelAnimationFrame(animId);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -1035,7 +1064,7 @@ export const ParkingGame: React.FC = () => {
   const nextIsLocked = !unlockedVehicles[nextVehicleSpec.type];
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden">
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-950">
       <div ref={mountRef} className="h-full w-full" />
 
       {/* Top HUD */}
@@ -1136,9 +1165,7 @@ export const ParkingGame: React.FC = () => {
       {status === "PARKED" && (
         <div className="fixed top-24 inset-x-0 z-30 flex flex-col items-center gap-2 px-4">
           <div className="pointer-events-none rounded-2xl bg-emerald-600/95 px-6 py-2.5 text-base font-extrabold text-white shadow-2xl border border-emerald-200/40 text-center">
-            <div>
-              Parked! ({elapsedSec.toFixed(1)}s)
-            </div>
+            <div>Parked! ({elapsedSec.toFixed(1)}s)</div>
             {lastEarnedCoins > 0 && (
               <div className="text-xs font-bold text-amber-200 mt-0.5">
                 +{lastEarnedCoins} Coins
@@ -1169,7 +1196,6 @@ export const ParkingGame: React.FC = () => {
     </div>
   );
 };
-
 
     
             
