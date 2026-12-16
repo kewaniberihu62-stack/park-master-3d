@@ -10,10 +10,13 @@ export type VehicleType = "CAR" | "SUV" | "BUS";
 const CAMERA_MODES: CameraViewMode[] = ["CHASE", "BUMPER", "TOP", "DRIVER"];
 const VEHICLE_TYPES: VehicleType[] = ["CAR", "SUV", "BUS"];
 const TOTAL_LEVELS = 60;
+const COINS_STORAGE_KEY = "park_master_3d_coins_v1";
+const UNLOCKED_STORAGE_KEY = "park_master_3d_unlocked_v1";
 
 interface VehicleSpec {
   type: VehicleType;
   label: string;
+  unlockCost: number;
   colorHex: number;
   width: number;
   length: number;
@@ -37,6 +40,7 @@ const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   CAR: {
     type: "CAR",
     label: "Sedan",
+    unlockCost: 0,
     colorHex: 0xe53935,
     width: 2.0,
     length: 4.4,
@@ -58,6 +62,7 @@ const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   SUV: {
     type: "SUV",
     label: "SUV",
+    unlockCost: 120,
     colorHex: 0x1e88e5,
     width: 2.2,
     length: 4.85,
@@ -79,6 +84,7 @@ const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   BUS: {
     type: "BUS",
     label: "City Bus",
+    unlockCost: 250,
     colorHex: 0xf9a825,
     width: 2.55,
     length: 8.2,
@@ -102,12 +108,13 @@ const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
 interface LevelConfig {
   level: number;
   title: string;
+  rewardCoins: number;
   startPos: { x: number; z: number; heading: number };
   spotPos: { x: number; z: number };
   spotHalfW: number;
   spotHalfL: number;
   cones: [number, number][];
-  slopeStrength: number; // + = uphill toward spot, - = downhill toward spot
+  slopeStrength: number;
   slopeCenterZ: number;
   slopeLength: number;
   slopePeakHeight: number;
@@ -115,46 +122,43 @@ interface LevelConfig {
 
 function getLevelConfig(level: number): LevelConfig {
   const clamped = Math.max(1, Math.min(TOTAL_LEVELS, level));
-  const t = (clamped - 1) / (TOTAL_LEVELS - 1); // 0.0 -> 1.0
+  const t = (clamped - 1) / (TOTAL_LEVELS - 1);
 
-  // Alternate spot sides and angles as levels climb
+  const rewardCoins = 50 + (clamped - 1) * 10; // Lvl 1 = 50, up to Lvl 60 = 640
+
   const laneCycle = clamped % 4;
   const spotX =
     laneCycle === 1 ? 0 : laneCycle === 2 ? -5.5 : laneCycle === 3 ? 5.5 : 0;
-  const spotZ = -13 - Math.floor((clamped - 1) / 3) * 1.4;
-  const clampedSpotZ = Math.max(-28, spotZ);
+  const spotZ = Math.max(-28, -13 - Math.floor((clamped - 1) / 3) * 1.4);
 
-  // Spot tightens progressively from wide (2.35) down to challenging (1.55)
   const spotHalfW = Number((2.35 - t * 0.8).toFixed(2));
   const spotHalfL = Number((5.2 - t * 0.45).toFixed(2));
 
-  // Strong uphill & downhill terrain from early levels, becoming steeper & longer
   const slopeMode = clamped % 3;
-  const basePeak = 1.6 + t * 4.2; // up to ~5.8m elevation change
-  const slopePeakHeight = Number(basePeak.toFixed(2));
+  const slopePeakHeight = Number((1.6 + t * 4.2).toFixed(2));
   const slopeStrength =
     slopeMode === 1 ? 1 : slopeMode === 2 ? -1 : clamped % 2 === 0 ? 1 : -1;
-  const slopeCenterZ = Number(((8 + clampedSpotZ) * 0.5).toFixed(2));
-  const slopeLength = Math.max(12, Math.abs(8 - clampedSpotZ) * 0.85);
+  const slopeCenterZ = Number(((8 + spotZ) * 0.5).toFixed(2));
+  const slopeLength = Math.max(12, Math.abs(8 - spotZ) * 0.85);
 
-  const cones: [number, number][] = [];
+  const cones: [number, number][] = [
+    [spotX - (spotHalfW + 0.75), spotZ + spotHalfL * 0.72],
+    [spotX + (spotHalfW + 0.75), spotZ + spotHalfL * 0.72],
+    [spotX - (spotHalfW + 0.75), spotZ - spotHalfL * 0.72],
+    [spotX + (spotHalfW + 0.75), spotZ - spotHalfL * 0.72],
+  ];
 
-  // Frame cones around parking spot
-  cones.push([spotX - (spotHalfW + 0.75), clampedSpotZ + spotHalfL * 0.72]);
-  cones.push([spotX + (spotHalfW + 0.75), clampedSpotZ + spotHalfL * 0.72]);
-  cones.push([spotX - (spotHalfW + 0.75), clampedSpotZ - spotHalfL * 0.72]);
-  cones.push([spotX + (spotHalfW + 0.75), clampedSpotZ - spotHalfL * 0.72]);
-
-  // Add slalom & obstacle cones as level increases (up to 22 cones)
   const extraCount = Math.min(18, 2 + Math.floor(t * 16));
   for (let i = 0; i < extraCount; i++) {
     const progress = (i + 1) / (extraCount + 1);
-    const z = Number((5.5 + (clampedSpotZ + 5.5 - 5.5) * progress).toFixed(2));
+    const z = Number((5.5 + (spotZ + 5.5 - 5.5) * progress).toFixed(2));
     const wave = Math.sin(clamped * 1.7 + i * 2.1) * (5.2 - t * 1.8);
     let x = Number(wave.toFixed(2));
 
-    // Keep immediate entry path to spot clear while adding real obstacles
-    if (Math.abs(x - spotX) < spotHalfW + 0.65 && Math.abs(z - clampedSpotZ) < spotHalfL + 2.2) {
+    if (
+      Math.abs(x - spotX) < spotHalfW + 0.65 &&
+      Math.abs(z - spotZ) < spotHalfL + 2.2
+    ) {
       x = x >= 0 ? spotX + spotHalfW + 1.5 : spotX - spotHalfW - 1.5;
     }
 
@@ -167,8 +171,9 @@ function getLevelConfig(level: number): LevelConfig {
   return {
     level: clamped,
     title: `Lvl ${clamped} · ${gradeLabel}`,
+    rewardCoins,
     startPos: { x: 0, z: 9, heading: 0 },
-    spotPos: { x: spotX, z: clampedSpotZ },
+    spotPos: { x: spotX, z: spotZ },
     spotHalfW,
     spotHalfL,
     cones,
@@ -179,18 +184,43 @@ function getLevelConfig(level: number): LevelConfig {
   };
 }
 
+function loadInitialCoins(): number {
+  try {
+    const raw = window.localStorage.getItem(COINS_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : 150; // Starter 150 coins so SUV can be tested or earned
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 150;
+  } catch {
+    return 150;
+  }
+}
+
+function loadInitialUnlocked(): Record<VehicleType, boolean> {
+  try {
+    const raw = window.localStorage.getItem(UNLOCKED_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        CAR: true,
+        SUV: Boolean(parsed.SUV),
+        BUS: Boolean(parsed.BUS),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { CAR: true, SUV: false, BUS: false };
+}
+
 function sampleTerrainHeight(z: number, cfg: LevelConfig): number {
   if (cfg.slopeStrength === 0) return 0;
   const dist = (z - cfg.slopeCenterZ) / (cfg.slopeLength * 0.5);
   if (Math.abs(dist) >= 1) {
-    // Keep elevated plateau if downhill/uphill transitions across arena
     if (cfg.slopeStrength > 0) {
       return z < cfg.slopeCenterZ ? cfg.slopePeakHeight : 0;
     } else {
       return z < cfg.slopeCenterZ ? -cfg.slopePeakHeight : 0;
     }
   }
-  // Smooth cosine ramp between 0 and peak
   const smooth = 0.5 - 0.5 * Math.cos(Math.PI * ((1 - dist) * 0.5));
   return cfg.slopeStrength * smooth * cfg.slopePeakHeight;
 }
@@ -417,9 +447,16 @@ export const ParkingGame: React.FC = () => {
 
   const [level, setLevel] = useState<number>(1);
   const [vehicleType, setVehicleType] = useState<VehicleType>("CAR");
+  const [unlockedVehicles, setUnlockedVehicles] =
+    useState<Record<VehicleType, boolean>>(loadInitialUnlocked);
+  const [coins, setCoins] = useState<number>(loadInitialCoins);
+  const [lastEarnedCoins, setLastEarnedCoins] = useState<number>(0);
+  const [rewardMessage, setRewardMessage] = useState<string | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraViewMode>("CHASE");
   const [status, setStatus] = useState<GameStatus>("DRIVING");
   const [resetTrigger, setResetTrigger] = useState(0);
+
+  const claimedLevelsRef = useRef<Set<number>>(new Set());
 
   const inputRef = useRef<DrivingInputState>(input);
   inputRef.current = input;
@@ -430,13 +467,57 @@ export const ParkingGame: React.FC = () => {
   const statusRef = useRef<GameStatus>(status);
   statusRef.current = status;
 
-  const cycleVehicleType = () => {
-    setVehicleType((prev) => {
-      const idx = VEHICLE_TYPES.indexOf(prev);
-      return VEHICLE_TYPES[(idx + 1) % VEHICLE_TYPES.length];
-    });
-    setStatus("DRIVING");
-    setInput({ steering: 0, gas: false, brake: false, gear: "D" });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COINS_STORAGE_KEY, String(coins));
+    } catch {
+      // ignore storage errors
+    }
+  }, [coins]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        UNLOCKED_STORAGE_KEY,
+        JSON.stringify(unlockedVehicles)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [unlockedVehicles]);
+
+  const showNotice = (msg: string) => {
+    setRewardMessage(msg);
+    window.setTimeout(() => {
+      setRewardMessage((cur) => (cur === msg ? null : cur));
+    }, 1800);
+  };
+
+  const handleVehicleAction = () => {
+    const idx = VEHICLE_TYPES.indexOf(vehicleType);
+    const nextType = VEHICLE_TYPES[(idx + 1) % VEHICLE_TYPES.length];
+    const nextSpec = VEHICLE_SPECS[nextType];
+
+    if (unlockedVehicles[nextType]) {
+      setVehicleType(nextType);
+      setStatus("DRIVING");
+      setInput({ steering: 0, gas: false, brake: false, gear: "D" });
+      showNotice(`${nextSpec.label} Selected`);
+      return;
+    }
+
+    if (coins >= nextSpec.unlockCost) {
+      setCoins((c) => c - nextSpec.unlockCost);
+      setUnlockedVehicles((prev) => ({ ...prev, [nextType]: true }));
+      setVehicleType(nextType);
+      setStatus("DRIVING");
+      setInput({ steering: 0, gas: false, brake: false, gear: "D" });
+      showNotice(`${nextSpec.label} Unlocked! (-${nextSpec.unlockCost})`);
+    } else {
+      showNotice(
+        `Need ${nextSpec.unlockCost} coins for ${nextSpec.label}`
+      );
+    }
   };
 
   const cycleCameraMode = () => {
@@ -448,6 +529,7 @@ export const ParkingGame: React.FC = () => {
 
   const triggerReset = () => {
     setStatus("DRIVING");
+    setLastEarnedCoins(0);
     setInput({ steering: 0, gas: false, brake: false, gear: "D" });
     setResetTrigger((n) => n + 1);
   };
@@ -456,6 +538,7 @@ export const ParkingGame: React.FC = () => {
     const next = Math.max(1, Math.min(TOTAL_LEVELS, targetLevel));
     setLevel(next);
     setStatus("DRIVING");
+    setLastEarnedCoins(0);
     setInput({ steering: 0, gas: false, brake: false, gear: "D" });
     setResetTrigger((n) => n + 1);
   };
@@ -488,7 +571,6 @@ export const ParkingGame: React.FC = () => {
     dirLight.castShadow = true;
     scene.add(dirLight);
 
-    // Sculpted ground with uphill / downhill ramp along Z
     const segX = 48;
     const segZ = 96;
     const groundGeo = new THREE.PlaneGeometry(
@@ -513,7 +595,6 @@ export const ParkingGame: React.FC = () => {
     ground.receiveShadow = true;
     scene.add(ground);
 
-    // Parking spot zone aligned to terrain height & slope
     const spotY = sampleTerrainHeight(cfg.spotPos.z, cfg) + 0.03;
     const spotSlope = sampleTerrainSlope(cfg.spotPos.z, cfg);
     const spotMat = new THREE.MeshStandardMaterial({
@@ -590,6 +671,17 @@ export const ParkingGame: React.FC = () => {
         statusRef.current = "PARKED";
         spotMat.color.setHex(0x00c853);
         setStatus("PARKED");
+
+        const claimKey = level * 10 + VEHICLE_TYPES.indexOf(vehicleType);
+        if (!claimedLevelsRef.current.has(claimKey)) {
+          claimedLevelsRef.current.add(claimKey);
+          const bonus = spec.type === "BUS" ? 30 : spec.type === "SUV" ? 15 : 0;
+          const totalReward = cfg.rewardCoins + bonus;
+          setLastEarnedCoins(totalReward);
+          setCoins((c) => c + totalReward);
+        } else {
+          setLastEarnedCoins(0);
+        }
       } else if (!insideSpot && statusRef.current === "PARKED") {
         statusRef.current = "DRIVING";
         spotMat.color.setHex(0x2e7d32);
@@ -630,7 +722,6 @@ export const ParkingGame: React.FC = () => {
         const brakeDecel = 14.5;
         const drag = 3.2;
 
-        // Gravity / slope effect along Z direction
         const slopeZ = sampleTerrainSlope(car.position.z, cfg);
         const gravityPull = -slopeZ * Math.cos(heading) * 7.5;
 
@@ -764,18 +855,27 @@ export const ParkingGame: React.FC = () => {
   }, [level, vehicleType, resetTrigger]);
 
   const currentCfg = getLevelConfig(level);
+  const nextVehicleIdx =
+    (VEHICLE_TYPES.indexOf(vehicleType) + 1) % VEHICLE_TYPES.length;
+  const nextVehicleSpec = VEHICLE_SPECS[VEHICLE_TYPES[nextVehicleIdx]];
+  const nextIsLocked = !unlockedVehicles[nextVehicleSpec.type];
 
   return (
     <div className="relative h-screen w-screen overflow-hidden">
       <div ref={mountRef} className="h-full w-full" />
 
-      {/* Top bar: Reset & Level selector (left), Vehicle & Camera switcher (right) */}
-      <div className="pointer-events-none fixed top-4 inset-x-3 z-30 flex items-center justify-between gap-1.5">
+      {/* Top bar: Coins, Level, Vehicle (Unlock/Switch), Camera */}
+      <div className="pointer-events-none fixed top-3 inset-x-2.5 z-30 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
+          <div className="rounded-2xl bg-slate-900/90 px-2.5 py-2 text-[11px] font-extrabold text-amber-300 border border-amber-400/30 shadow-lg backdrop-blur">
+            <span>COIN </span>
+            <span>{coins}</span>
+          </div>
+
           <button
             type="button"
             onClick={triggerReset}
-            className="pointer-events-auto rounded-2xl bg-slate-900/85 px-2.5 py-2.5 text-[11px] font-bold text-amber-300 border border-white/15 shadow-lg backdrop-blur active:scale-95"
+            className="pointer-events-auto rounded-2xl bg-slate-900/85 px-2.5 py-2 text-[11px] font-bold text-slate-200 border border-white/15 shadow-lg backdrop-blur active:scale-95"
           >
             RESET
           </button>
@@ -784,7 +884,7 @@ export const ParkingGame: React.FC = () => {
             <button
               type="button"
               onClick={() => goToLevel(level - 1)}
-              className="px-2 py-2.5 text-xs font-extrabold text-slate-200 active:bg-white/10"
+              className="px-2 py-2 text-xs font-extrabold text-slate-200 active:bg-white/10"
             >
               ‹
             </button>
@@ -794,7 +894,7 @@ export const ParkingGame: React.FC = () => {
             <button
               type="button"
               onClick={() => goToLevel(level + 1)}
-              className="px-2 py-2.5 text-xs font-extrabold text-slate-200 active:bg-white/10"
+              className="px-2 py-2 text-xs font-extrabold text-slate-200 active:bg-white/10"
             >
               ›
             </button>
@@ -804,17 +904,23 @@ export const ParkingGame: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={cycleVehicleType}
-            className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-slate-900/85 px-2.5 py-2.5 text-[11px] font-bold text-white border border-white/15 shadow-lg backdrop-blur active:scale-95"
+            onClick={handleVehicleAction}
+            className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-slate-900/85 px-2.5 py-2 text-[11px] font-bold text-white border border-white/15 shadow-lg backdrop-blur active:scale-95"
           >
-            <span className="text-amber-400">VEH</span>
-            <span>{VEHICLE_SPECS[vehicleType].label}</span>
+            <span className="text-amber-400">
+              {nextIsLocked ? `LOCK ${nextVehicleSpec.unlockCost}` : "VEH"}
+            </span>
+            <span>
+              {nextIsLocked
+                ? `→ ${nextVehicleSpec.label}`
+                : VEHICLE_SPECS[vehicleType].label}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={cycleCameraMode}
-            className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-slate-900/85 px-2.5 py-2.5 text-[11px] font-bold text-white border border-white/15 shadow-lg backdrop-blur active:scale-95"
+            className="pointer-events-auto flex items-center gap-1 rounded-2xl bg-slate-900/85 px-2.5 py-2 text-[11px] font-bold text-white border border-white/15 shadow-lg backdrop-blur active:scale-95"
           >
             <span className="text-sky-400">CAM</span>
             <span>{cameraMode}</span>
@@ -822,11 +928,25 @@ export const ParkingGame: React.FC = () => {
         </div>
       </div>
 
-      {/* Status banner: Parked + Next Level button */}
+      {/* Reward / Unlock notification toast */}
+      {rewardMessage && (
+        <div className="pointer-events-none fixed top-16 inset-x-0 z-30 flex justify-center px-4">
+          <div className="rounded-2xl bg-slate-900/95 px-4 py-1.5 text-xs font-extrabold text-amber-300 border border-amber-400/30 shadow-xl">
+            {rewardMessage}
+          </div>
+        </div>
+      )}
+
+      {/* Parked banner with coin reward + Next Level button */}
       {status === "PARKED" && (
-        <div className="fixed top-20 inset-x-0 z-30 flex flex-col items-center gap-2 px-4">
-          <div className="pointer-events-none rounded-2xl bg-emerald-600/95 px-6 py-2.5 text-base font-extrabold text-white shadow-2xl border border-emerald-200/40">
-            Parked! (Level {level}/{TOTAL_LEVELS})
+        <div className="fixed top-24 inset-x-0 z-30 flex flex-col items-center gap-2 px-4">
+          <div className="pointer-events-none rounded-2xl bg-emerald-600/95 px-6 py-2.5 text-base font-extrabold text-white shadow-2xl border border-emerald-200/40 text-center">
+            <div>Parked! (Level {level}/{TOTAL_LEVELS})</div>
+            {lastEarnedCoins > 0 && (
+              <div className="text-xs font-bold text-amber-200 mt-0.5">
+                +{lastEarnedCoins} Coins
+              </div>
+            )}
           </div>
           {level < TOTAL_LEVELS && (
             <button
@@ -841,7 +961,7 @@ export const ParkingGame: React.FC = () => {
       )}
 
       {status === "CRASHED" && (
-        <div className="pointer-events-none fixed top-20 inset-x-0 z-30 flex justify-center px-4">
+        <div className="pointer-events-none fixed top-24 inset-x-0 z-30 flex justify-center px-4">
           <div className="rounded-2xl bg-red-600/95 px-6 py-3 text-sm font-extrabold text-white shadow-2xl border border-red-200/40">
             Crash! Restarting...
           </div>
